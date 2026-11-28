@@ -37,7 +37,9 @@ class TestRegisterEventSchema:
             ]
         )
 
-        with pytest.raises(DbApiError, match="additionalProperties 'oy' not allowed") as error:
+        # The server words the reason itself, and the wording differs between
+        # its versions, but each of them names the property that is not allowed.
+        with pytest.raises(DbApiError, match="'oy'") as error:
             await client.register_event_schema(
                 "com.gornisht.ekht",
                 {"type": "object", "properties": {}, "additionalProperties": False},
@@ -71,7 +73,10 @@ class TestRegisterEventSchema:
     ) -> None:
         client = database.get_client()
 
-        with pytest.raises(DbApiError, match='value must be') as error:
+        # The server words the reason itself, and the wording differs between
+        # its versions, but each of them names the place in the schema that is
+        # wrong.
+        with pytest.raises(DbApiError, match="'/type'") as error:
             await client.register_event_schema(
                 "com.gornisht.ekht", {"type": "gurkenwasser", "properties": {}}
             )
