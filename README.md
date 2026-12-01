@@ -4,6 +4,8 @@ The official Python client SDK for [EventSourcingDB](https://www.eventfoundation
 
 The complete documentation of this client SDK, including preconditions, EventQL, observing events, handling errors, Testcontainers, and upgrading, is available at **[https://www.eventfoundation.io/docs/eventsourcingdb/sdks/python](https://www.eventfoundation.io/docs/eventsourcingdb/sdks/python)**.
 
+**Stay informed:** To hear about updates and security vulnerabilities, subscribe to the [EventSourcingDB Newsletter](https://www.eventsourcingdb.io/newsletter).
+
 ## Getting Started
 
 Install the client SDK:
