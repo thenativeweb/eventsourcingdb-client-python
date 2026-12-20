@@ -1,5 +1,6 @@
 import math
 import re
+import threading
 import time
 from collections.abc import Callable
 from types import SimpleNamespace
@@ -62,11 +63,11 @@ class CreatedContainers:
 
         return sorted(leftovers)
 
-    def wait_until_created_and_removed(self) -> None:
-        # A container that Docker creates only after the start gave up is
+    def wait_until_created_and_removed(self, count: int) -> None:
+        # A container that Docker creates only after its attempt gave up is
         # removed in the background, once Docker returns.
         deadline = time.monotonic() + CLEANUP_GUARD_SECONDS
-        while not self.container_ids or self.find_leftovers():
+        while len(self.container_ids) < count or self.find_leftovers():
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.1)
@@ -445,6 +446,58 @@ class TestStartupTimeout:
         assert not container.is_running()
 
     @staticmethod
+    def test_replaces_a_container_that_docker_does_not_create_in_time(
+        created_containers: CreatedContainers, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        is_creating_first = threading.Event()
+        may_create_first = threading.Event()
+
+        def hang_on_the_first_container() -> None:
+            if not is_creating_first.is_set():
+                is_creating_first.set()
+                may_create_first.wait(DOCKER_GUARD_SECONDS)
+
+        created_containers.before_create = hang_on_the_first_container
+
+        # Only the attempt that Docker hangs on runs out of time, and does so
+        # right away. The next one gets as long as it needs, however busy
+        # Docker is, and begins only once Docker hangs on the first one.
+        create_and_start_container = Container._create_and_start_container
+        attempts: list[str] = []
+
+        def with_hardly_any_time_for_the_first_container(
+            container: Container, docker_client: Any, start_id: str, _: float
+        ) -> Any:
+            attempts.append(start_id)
+            is_first = len(attempts) == 1
+            seconds = 0.1 if is_first else DOCKER_GUARD_SECONDS
+            result = create_and_start_container(
+                container, docker_client, start_id, time.monotonic() + seconds
+            )
+            if is_first:
+                is_creating_first.wait(DOCKER_GUARD_SECONDS)
+            return result
+
+        monkeypatch.setattr(
+            Container, '_create_and_start_container', with_hardly_any_time_for_the_first_container
+        )
+        container = Container().with_image_tag(get_image_tag())
+
+        try:
+            container.start()
+
+            assert container.is_running()
+            assert len(set(created_containers.start_ids)) == 2
+            assert len(created_containers.container_ids) == 1
+        finally:
+            may_create_first.set()
+            container.stop()
+
+        created_containers.wait_until_created_and_removed(2)
+        assert len(created_containers.container_ids) == 2
+        assert created_containers.find_leftovers() == []
+
+    @staticmethod
     def test_fails_at_once_with_the_log_tail_if_the_container_exits(
         created_containers: CreatedContainers,
     ) -> None:
@@ -544,20 +597,28 @@ class TestStartupTimeout:
         assert created_containers.find_leftovers() == []
 
     @staticmethod
-    def test_removes_the_container_if_docker_creates_it_only_after_the_time_is_up(
+    def test_removes_the_containers_if_docker_creates_them_only_after_the_time_is_up(
         created_containers: CreatedContainers,
     ) -> None:
-        created_containers.before_create = lambda: time.sleep(2)
-        container = Container().with_image_tag(get_image_tag()).with_startup_timeout(1)
+        may_create = threading.Event()
+        created_containers.before_create = lambda: may_create.wait(DOCKER_GUARD_SECONDS)
+        container = Container().with_image_tag(get_image_tag()).with_startup_timeout(0.5)
 
-        with pytest.raises(
-            RuntimeError, match=re.escape('Failed to start the container: Docker did not answer within 1s')
-        ):
-            container.start()
+        try:
+            with pytest.raises(TimeoutError) as error:
+                container.start()
 
-        # Docker has not even returned yet.
-        assert created_containers.container_ids == []
+            assert str(error.value) == (
+                'Failed to start the container, the database did not become reachable '
+                'within 0.5s in any of 3 containers'
+            )
+            assert len(set(created_containers.start_ids)) == 3
+            # Docker has not even returned yet.
+            assert created_containers.container_ids == []
+            assert not container.is_running()
+        finally:
+            may_create.set()
 
-        created_containers.wait_until_created_and_removed()
-        assert len(created_containers.container_ids) == 1
+        created_containers.wait_until_created_and_removed(3)
+        assert len(created_containers.container_ids) == 3
         assert created_containers.find_leftovers() == []

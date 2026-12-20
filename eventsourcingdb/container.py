@@ -29,9 +29,9 @@ START_ATTEMPTS = 3
 START_LABEL = "io.eventsourcingdb.container-start"
 
 # Errors of Docker itself, such as a missing image, a daemon that is not
-# running, an invalid configuration, or a call that does not return in time.
-# Another container would fail the same way, so they end the start at once.
-DOCKER_ERRORS = (errors.DockerException, requests.RequestException, TimeoutError)
+# running, or an invalid configuration. Another container would fail the same
+# way, so they end the start at once.
+DOCKER_ERRORS = (errors.DockerException, requests.RequestException)
 
 LOG_TAIL_LINES = 20
 PING_TIMEOUT_SECONDS = 1
@@ -130,7 +130,7 @@ class Container:
 
     def _create_and_start_container(
         self, docker_client: DockerClient, start_id: str, deadline: float
-    ) -> DockerContainer:
+    ) -> DockerContainer | None:
         # Docker may not return from creating or starting the container in
         # time. Waiting for it in another thread allows to give up once the
         # time is up, and to remove the container once Docker has created it
@@ -150,9 +150,7 @@ class Container:
 
         if not done:
             future.add_done_callback(remove_once_returned)
-            raise TimeoutError(
-                f"Docker did not answer within {_format_seconds(self._startup_timeout)}s"
-            )
+            return None
 
         return future.result()
 
@@ -218,8 +216,9 @@ class Container:
         except DOCKER_ERRORS as error:
             raise RuntimeError(f"Failed to start the container: {error}") from error
 
-        # A container that is running but does not become reachable in time is
-        # replaced, since Docker sometimes does not publish its port.
+        # A container that does not become reachable in time is replaced, since
+        # Docker sometimes does not publish its port, or hangs while it creates
+        # or starts a single container.
         for _ in range(START_ATTEMPTS):
             if self._try_to_start(docker_client):
                 return self
@@ -235,7 +234,9 @@ class Container:
 
         try:
             container = self._create_and_start_container(docker_client, start_id, deadline)
-            mapped_port = self._wait_until_reachable(container, deadline)
+            mapped_port = None
+            if container is not None:
+                mapped_port = self._wait_until_reachable(container, deadline)
         except DOCKER_ERRORS as error:
             self._remove_containers_of_start(docker_client, start_id)
             raise RuntimeError(f"Failed to start the container: {error}") from error
