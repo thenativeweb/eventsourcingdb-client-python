@@ -9,7 +9,7 @@ license = "MIT"
 dependencies = [
     "aiohttp==3.14.5",
     "cryptography==51.0.1",
-    "testcontainers==4.15.0",
+    "testcontainers==4.16.0",
 ]
 
 [project.optional-dependencies]
